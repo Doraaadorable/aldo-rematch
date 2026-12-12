@@ -40,14 +40,21 @@ streamlit run app.py
 
 The tests and the dashboard need no AWS credentials; the agent runs only when you press **Run agent**, which needs Bedrock access in `us-east-1`. `python agent_strands.py` runs the agent from the command line.
 
+## Public demo
+
+The hosted demo runs with `REMATCH_PUBLIC_DEMO=1` and no AWS credentials, so it costs nothing to run and holds no keys. In that mode the **Run agent** button is hidden. **Run scripted walkthrough** (`walkthrough.py`) calls the same tools in the order the demo prompt asks for and builds the summary from their results by fixed rules. It shows the business rules and the decision path for each scenario; it does not show how the model chooses its next tool or words its answer, which needs the live run. Notifications are dry runs in both modes.
+
+To host it on Streamlit Community Cloud: create an app from this repository with `app.py` as the entry point and Python 3.13, and add `REMATCH_PUBLIC_DEMO = "1"` under *Advanced settings → Secrets*. The demo state lives on the app's disk and is shared by visitors; section 7 resets it.
+
 ## Tests
 
-79 offline tests, run in CI along with a render check of the dashboard:
+84 offline tests, run in CI along with render checks of the dashboard in local and public-demo mode:
 
 | File | Covers |
 |---|---|
 | `test_offline.py` | Inspection gates, buyer screening and order, offer creation and idempotency, state resets |
 | `test_notifications.py` | Waitlist consent, recipient cap and order, dry-run vs live sending, SNS subscription checks (mocked) |
+| `test_walkthrough.py` | Scripted sequence for both scenarios, offer reuse, sample waitlist and dry-run previews |
 | `test_disposition.py` | Option values, break-even rate, decision flips at the break-even, pricing from ceilings, input validation |
 
 ## Files
@@ -57,4 +64,5 @@ The tests and the dashboard need no AWS credentials; the agent runs only when yo
 | `agent_strands.py` | Tools, synthetic fixtures, agent construction, CLI |
 | `disposition.py` | Resell / liquidate / donate economics |
 | `notifications.py` | Waitlist store and SNS notification service |
+| `walkthrough.py` | Scripted tool sequence for the public demo; sample waitlist |
 | `app.py` | Streamlit dashboard |
