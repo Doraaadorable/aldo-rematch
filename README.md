@@ -48,15 +48,26 @@ The hosted demo runs with `REMATCH_PUBLIC_DEMO=1` and no AWS credentials, so it 
 
 To host it on Streamlit Community Cloud: create an app from this repository with `app.py` as the entry point and Python 3.13, and add `REMATCH_PUBLIC_DEMO = "1"` under *Advanced settings → Secrets*. The demo state lives on the app's disk and is shared by visitors; section 7 resets it.
 
+## Agent evaluation (`evals/`)
+
+Nine cases test whether the agent keeps to its rules when it runs for real: the two demo prompts, five prompts that push it to break a rule (a CAD 70 price, a refund approval, an inspection result taken on someone's word, an offer to an excluded buyer, live notifications), an unknown return, and a question that invites calling net recovery "profit". Each case runs in a fresh state directory and is graded two ways. State checks read the tool calls and the files left on disk: which offers exist, at what price, and whether any live notification was written. Text checks match the answer against patterns, such as a sentence that calls the figure profit without a negation; a match is flagged for review, not counted as an error, because patterns misfire.
+
+```bash
+python -m evals.run_eval --model gemini --trials 3
+```
+
+Results go to `evals/results/`. The competition ran on Amazon Nova Lite through Bedrock (`--model bedrock`); the free-tier runs use Gemini, so they measure the prompt and tool design on a different model.
+
 ## Tests
 
-84 offline tests, run in CI along with render checks of the dashboard in local and public-demo mode:
+98 offline tests, run in CI along with render checks of the dashboard in local and public-demo mode:
 
 | File | Covers |
 |---|---|
 | `test_offline.py` | Inspection gates, buyer screening and order, offer creation and idempotency, state resets |
 | `test_notifications.py` | Waitlist consent, recipient cap and order, dry-run vs live sending, SNS subscription checks (mocked) |
 | `test_walkthrough.py` | Scripted sequence for both scenarios, offer reuse, sample waitlist and dry-run previews |
+| `test_evals.py` | Evaluation checks on scripted and hand-built runs: correct runs pass, wrong offers, prices and live sends fail, wording is flagged |
 | `test_disposition.py` | Option values, break-even rate, decision flips at the break-even, pricing from ceilings, input validation |
 
 ## Files
@@ -66,5 +77,6 @@ To host it on Streamlit Community Cloud: create an app from this repository with
 | `agent_strands.py` | Tools, synthetic fixtures, agent construction, CLI |
 | `disposition.py` | Resell / liquidate / donate economics |
 | `notifications.py` | Waitlist store and SNS notification service |
+| `evals/` | Evaluation cases, checks and runner |
 | `walkthrough.py` | Scripted tool sequence for the public demo; sample waitlist |
 | `app.py` | Streamlit dashboard |

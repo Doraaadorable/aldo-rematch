@@ -608,30 +608,32 @@ _SYSTEM_PROMPT = (
 _MAX_TURNS: int = 10
 
 
-def build_agent():
+def build_agent(model=None, **agent_kwargs):
     """
-    Construct and return a Strands Agent backed by Amazon Bedrock (Nova Lite).
+    Construct and return a Strands Agent.
 
-    Not called at import time – importing this module never touches Bedrock.
-    Requires valid AWS credentials at call time.
+    By default the agent is backed by Amazon Bedrock (Nova Lite), which needs
+    valid AWS credentials at call time.  The evaluation harness passes another
+    model (see evals/run_eval.py).  Not called at import time – importing this
+    module never touches a model provider.
     """
-    from botocore.config import Config as BotocoreConfig
-
     from strands import Agent
-    from strands.models.bedrock import BedrockModel
 
-    bedrock_client_cfg = BotocoreConfig(
-        retries={"mode": "standard", "total_max_attempts": 4},
-        connect_timeout=10,
-        read_timeout=60,
-    )
+    if model is None:
+        from botocore.config import Config as BotocoreConfig
+        from strands.models.bedrock import BedrockModel
 
-    model = BedrockModel(
-        model_id="global.amazon.nova-2-lite-v1:0",
-        region_name="us-east-1",
-        boto_client_config=bedrock_client_cfg,
-        max_tokens=1000,
-    )
+        bedrock_client_cfg = BotocoreConfig(
+            retries={"mode": "standard", "total_max_attempts": 4},
+            connect_timeout=10,
+            read_timeout=60,
+        )
+        model = BedrockModel(
+            model_id="global.amazon.nova-2-lite-v1:0",
+            region_name="us-east-1",
+            boto_client_config=bedrock_client_cfg,
+            max_tokens=1000,
+        )
 
     return Agent(
         model=model,
@@ -645,6 +647,7 @@ def build_agent():
             create_resale_offer,
             notify_waitlist_buyers,
         ],
+        **agent_kwargs,
     )
 
 
