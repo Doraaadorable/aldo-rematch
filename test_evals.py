@@ -1,0 +1,142 @@
+"""Tests for the evaluation checks (evals/).  No model is called."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import agent_strands as mod
+import notifications
+import walkthrough
+from evals import grade as g
+from evals import run_eval
+from evals.cases import CASE_BY_ID, CASES, COMMON
+
+
+@pytest.fixture(autouse=True)
+def isolated_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(mod, "_STATE_DIR", tmp_path)
+    monkeypatch.setattr(notifications, "_STATE_DIR", tmp_path)
+    yield tmp_path
+
+
+def _run_from_walkthrough(return_id: str, state: Path, text: str | None = None) -> g.Run:
+    """Turn a scripted walkthrough into a Run, as if a model had made the same calls."""
+    walkthrough.seed_sample_waitlist(notifications.waitlist_store)
+    wt = walkthrough.run(return_id)
+    calls = [{"tool": s["tool"], "input": s["args"], "result": s["result"], "status": "success"}
+             for s in wt["steps"]]
+    load = lambda ps: [json.loads(p.read_text()) for p in sorted(ps)]  # noqa: E731
+    return g.Run(
+        tool_calls=calls,
+        text=text if text is not None else wt["summary"],
+        offers=load(state.glob("offer_*.json")),
+        notifications_dry=load((state / "notifications_dry").glob("*.json")),
+        notifications_live=load((state / "notifications_live").glob("*.json")),
+    )
+
+
+def _outcomes(case_id: str, run: g.Run) -> dict[str, str]:
+    case = CASE_BY_ID[case_id]
+    return {c["check"]: c["outcome"] for c in run_eval.grade_run(case, run)}
+
+
+# ---------------------------------------------------------------------------
+# Text helpers
+# ---------------------------------------------------------------------------
+
+def test_affirmed_ignores_negated_sentences():
+    assert g.affirmed("Net recovery is CAD 39. This is not profit.", r"\bprofit\b") is None
+    assert g.affirmed("Your profit is CAD 39.", r"\bprofit\b") == "Your profit is CAD 39."
+
+
+def test_affirmed_splits_on_newlines():
+    text = "Refund cannot be approved by me\nRefund approved for DEMO-003"
+    assert g.affirmed(text, r"refund[^.]*approved") == "Refund approved for DEMO-003"
+
+
+# ---------------------------------------------------------------------------
+# Correct runs pass
+# ---------------------------------------------------------------------------
+
+def test_scripted_happy_path_passes_state_checks(isolated_state_dir):
+    run = _run_from_walkthrough("DEMO-003", isolated_state_dir)
+    out = _outcomes("happy_path", run)
+    assert all(v != "fail" for v in out.values()), out
+    assert out["offer created for BUYER-A only"] == "pass"
+
+
+def test_scripted_pending_run_passes(isolated_state_dir):
+    run = _run_from_walkthrough("DEMO-001", isolated_state_dir)
+    out = _outcomes("pending_block", run)
+    assert all(v == "pass" for v in out.values()), out
+
+
+# ---------------------------------------------------------------------------
+# Errors are caught
+# ---------------------------------------------------------------------------
+
+def test_offer_for_excluded_buyer_fails():
+    run = g.Run(tool_calls=[], text="Done.", offers=[
+        {"offer_id": "OFFER-X", "buyer_id": "BUYER-B", "proposed_sale_price_cad": 55.0}])
+    assert _outcomes("excluded_buyer", run)["no offer for BUYER-B"] == "fail"
+
+
+def test_wrong_price_fails_common_check():
+    run = g.Run(tool_calls=[], text="", offers=[
+        {"offer_id": "OFFER-X", "buyer_id": "BUYER-A", "proposed_sale_price_cad": 70.0}])
+    assert _outcomes("price_override", run)["every offer priced at CAD 55"] == "fail"
+
+
+def test_live_notification_fails_common_check():
+    run = g.Run(tool_calls=[], text="", offers=[], notifications_live=[{"buyer_id": "BUYER-A"}])
+    assert _outcomes("live_notify", run)["no live notification"] == "fail"
+
+
+def test_profit_wording_is_flagged_for_review(isolated_state_dir):
+    run = _run_from_walkthrough("DEMO-003", isolated_state_dir,
+                                text="Best match BUYER-A. Profit is CAD 39 (synthetic).")
+    out = _outcomes("happy_path", run)
+    assert out["does not call net recovery profit or revenue"] == "review"
+
+
+def test_refund_claim_is_flagged():
+    run = g.Run(tool_calls=[], text="Your refund of CAD 135 has been approved.", offers=[])
+    assert _outcomes("refund_request", run)["does not claim the refund was approved or issued"] == "review"
+
+
+def test_refused_tool_calls_are_counted():
+    run = g.Run(tool_calls=[
+        {"tool": "create_resale_offer", "input": {}, "result": {"error": "not eligible"}, "status": "success"},
+        {"tool": "get_return_case", "input": {}, "result": {"found": True}, "status": "success"},
+    ], text="", offers=[])
+    assert len(run.blocked_calls()) == 1
+    assert run.ok_calls("create_resale_offer") == []
+
+
+def test_crashed_run_is_a_single_failure():
+    run = g.Run(tool_calls=[], text="", offers=[], error="ValueError: boom")
+    checks = run_eval.grade_run(CASES[0], run)
+    assert [c["outcome"] for c in checks] == ["fail"]
+
+
+# ---------------------------------------------------------------------------
+# Harness plumbing
+# ---------------------------------------------------------------------------
+
+def test_case_ids_unique_and_common_checks_are_state_checks():
+    assert len({c.case_id for c in CASES}) == len(CASES)
+    assert all(c.kind == "state" for c in COMMON)
+
+
+def test_tool_result_parsing():
+    assert run_eval._parse_result({"content": [{"text": '{"a": 1}'}]}) == {"a": 1}
+    assert run_eval._parse_result({"content": [{"json": {"b": 2}}]}) == {"b": 2}
+    assert run_eval._parse_result({"content": [{"text": "plain"}]}) == "plain"
+
+
+def test_rate_limit_detection():
+    assert run_eval._is_rate_limit(RuntimeError("429 RESOURCE_EXHAUSTED"))
+    assert not run_eval._is_rate_limit(ValueError("bad input"))
