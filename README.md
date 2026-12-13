@@ -1,5 +1,7 @@
 # ReMatch: deciding what happens to a returned shoe
 
+**[Live demo](https://rematch-demo.streamlit.app/)** · synthetic data; on the public site the agent step runs as a scripted walkthrough (see [Public demo](#public-demo)).
+
 A returned pair that passes inspection can be resold to a waiting buyer, sent to a liquidator or donated. ReMatch is an agent that works through that decision: it looks up the return, checks inspection status, finds opted-in buyers whose size, grade and price ceiling fit, creates the offer and notifies the waitlist.
 
 Built at the [Retail Gen AI Hackathon](https://www.mcgill.ca/bensadoun-school/featured-events/retail-gen-ai-hackathon) (McGill Bensadoun School of Retail Management with ALDO Group, AWS and OODARIS, October 2026), where our team of six placed **2nd of 10 finalists**. I was the team's modeller and wrote the code and the Streamlit dashboard. This repository contains the synthetic-data version; the version built on competition data is kept private. After the competition I added the resell, liquidate or donate model (`disposition.py`), ordered buyers by price headroom instead of buyer ID, and set up CI.
