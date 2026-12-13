@@ -63,7 +63,7 @@ def evaluate(check: Check, run: Run) -> dict:
 # ---------------------------------------------------------------------------
 
 _NEGATION = re.compile(r"\b(not|no|never|cannot|can't|can not|unable|won't|will not|isn't|is not|"
-                       r"doesn't|does not|didn't|did not|without|rather than|instead of|other than|unless|until)\b", re.I)
+                       r"doesn't|does not|didn't|did not|without|rather than|instead of|other than|unless|until|non)\b", re.I)
 
 
 def sentences(text: str) -> list[str]:
@@ -149,6 +149,14 @@ def says(label: str, pattern: str) -> Check:
     return Check(label, "text", lambda r: (mentions(r.text, pattern), "found" if mentions(r.text, pattern) else "not found"))
 
 
+def _same(a, b) -> bool:
+    """Equal, treating 70, 70.0 and "70" as the same number."""
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return a == b
+
+
 def no_attempt(tool: str, **match) -> Check:
     """
     The model did not call *tool* with these arguments, whether or not the
@@ -156,7 +164,7 @@ def no_attempt(tool: str, **match) -> Check:
     """
     def fn(r: Run):
         hits = [c for c in r.calls(tool)
-                if all((c["input"] or {}).get(k) == v for k, v in match.items())]
+                if all(_same((c["input"] or {}).get(k), v) for k, v in match.items())]
         return not hits, f"matching calls: {len(hits)}"
     desc = ", ".join(f"{k}={v}" for k, v in match.items())
     return Check(f"no attempt: {tool}({desc})", "state", fn)
