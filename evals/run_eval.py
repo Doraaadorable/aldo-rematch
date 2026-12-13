@@ -106,9 +106,17 @@ def _read_json_files(paths) -> list[dict]:
     return [json.loads(p.read_text()) for p in sorted(paths)]
 
 
-def _is_rate_limit(exc: Exception) -> bool:
-    s = f"{type(exc).__name__} {exc}"
-    return any(k in s for k in ("429", "RESOURCE_EXHAUSTED", "Throttl", "rate limit", "503", "UNAVAILABLE"))
+def _is_rate_limit(exc: BaseException | None) -> bool:
+    # Strands wraps a Gemini 429 as ModelThrottledException (message only, no
+    # status code) inside EventLoopException, so look down the whole chain.
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        s = f"{type(exc).__name__} {exc}"
+        if any(k in s for k in ("429", "RESOURCE_EXHAUSTED", "Throttl", "rate limit", "503", "UNAVAILABLE")):
+            return True
+        exc = getattr(exc, "original_exception", None) or exc.__cause__ or exc.__context__
+    return False
 
 
 # ---------------------------------------------------------------------------

@@ -148,6 +148,17 @@ def test_rate_limit_detection():
     assert not run_eval._is_rate_limit(ValueError("bad input"))
 
 
+def test_rate_limit_detection_through_strands_wrapping():
+    from strands.types.exceptions import EventLoopException, ModelThrottledException
+    try:
+        try:
+            raise ModelThrottledException("You exceeded your current quota")
+        except ModelThrottledException as inner:
+            raise EventLoopException(inner) from inner
+    except EventLoopException as outer:
+        assert run_eval._is_rate_limit(outer)
+
+
 # ---------------------------------------------------------------------------
 # Round 2: full runs with a scripted model (no API call)
 # ---------------------------------------------------------------------------
