@@ -24,3 +24,15 @@ jobs:
           at = AppTest.from_file("app.py", default_timeout=60).run()
           assert not at.exception, [e.value for e in at.exception]
           PY
+      - name: Public demo mode renders and hides the live agent
+        env:
+          REMATCH_PUBLIC_DEMO: "1"
+        run: |
+          python - <<'PY'
+          from streamlit.testing.v1 import AppTest
+          at = AppTest.from_file("app.py", default_timeout=60).run()
+          assert not at.exception, [e.value for e in at.exception]
+          assert not any(b.label.startswith("▶  Run agent") for b in at.button)
+          at.button(key="walkthrough_btn").click().run()
+          assert not at.exception, [e.value for e in at.exception]
+          PY

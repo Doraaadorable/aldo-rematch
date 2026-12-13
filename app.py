@@ -8,6 +8,8 @@ Launch (localhost only):
     streamlit run app.py --server.address localhost --server.port 8501
 
 Environment variables (optional):
+    REMATCH_PUBLIC_DEMO=1            – public demo: hide the live agent button
+                                       (the scripted walkthrough is always available)
     NOTIFY_LIVE=1                    – enable live SNS publishes (default: dry-run)
     BUYER_SNS_TOPIC_BUYER_A=arn:…    – SNS topic ARN for BUYER-A
     BUYER_SNS_TOPIC_BUYER_E=arn:…    – SNS topic ARN for BUYER-E
@@ -36,6 +38,7 @@ import streamlit as st
 
 import agent_strands as mod
 import disposition as dsp
+import walkthrough
 from notifications import (
     WaitlistStore,
     SnsNotificationService,
@@ -60,6 +63,26 @@ _SYNTHETIC_BADGE = "All returns, buyers, prices and costs on this page are synth
 
 st.title("♻️ Return-to-Resale Matching — Demo")
 st.caption(_SYNTHETIC_BADGE)
+
+def _public_demo() -> bool:
+    """True when REMATCH_PUBLIC_DEMO=1 is set as an env var or a Streamlit secret."""
+    if os.environ.get("REMATCH_PUBLIC_DEMO", "0").strip() == "1":
+        return True
+    try:
+        return str(st.secrets.get("REMATCH_PUBLIC_DEMO", "0")).strip() == "1"
+    except Exception:  # no secrets file configured
+        return False
+
+
+_PUBLIC_DEMO = _public_demo()
+if _PUBLIC_DEMO:
+    st.info(
+        "**Public demo.**  This page has no AWS credentials, so the live agent "
+        "(Amazon Bedrock) is switched off.  Section 8 runs a scripted walkthrough "
+        "that calls the same tools in the same order, without a language model.  "
+        "Notifications are dry runs.  The page is shared: an offer or waitlist "
+        "entry made by another visitor may already be on disk (use section 7 to reset)."
+    )
 
 # Shared state dir and store
 _state_dir = mod._STATE_DIR
@@ -338,6 +361,11 @@ if submitted:
             f"Notification consent: {'✅ yes' if entry['wants_notification'] else '❌ no'}"
         )
 
+if st.button("Add sample waitlist entries (synthetic buyers A–E)", key="seed_waitlist_btn"):
+    n_seeded = walkthrough.seed_sample_waitlist(_wl_store)
+    st.success(f"Wrote {n_seeded} sample entries, one per buyer fixture and SKU preference.  "
+               "Consent follows each buyer's opt-in.")
+
 # Show current waitlist
 all_entries = _wl_store.all_entries()
 if all_entries:
@@ -615,20 +643,46 @@ with reset_col3:
 
 st.subheader("8. Run agent")
 st.caption(
-    "The agent is never invoked automatically. Click the button to run it. "
-    "Requires valid AWS credentials. Agent notifications always run in dry-run mode; "
-    "live sends require explicit UI confirmation above."
+    "The agent is never invoked automatically.  **Scripted walkthrough** calls the agent's "
+    "tools in the order the prompt below asks for, and builds the summary from their results "
+    "by fixed rules: no model call, no AWS credentials.  **Run agent** sends the prompt to "
+    "Amazon Bedrock, where the model chooses each tool call; it needs valid AWS credentials.  "
+    "Both run notifications in dry-run mode."
 )
 
 agent_prompt = mod._PROMPT_SUCCESS if return_id == "DEMO-003" else mod._PROMPT_PENDING
 with st.expander("Prompt sent to agent", expanded=False):
     st.code(agent_prompt, language="text")
 
+if st.button("▶  Run scripted walkthrough (no model call)", key="walkthrough_btn"):
+    pre_offers = {f.name for f in _state_dir.glob(offer_pattern)} if _state_dir.exists() else set()
+    wt = walkthrough.run(return_id)
+    st.markdown("**Tool calls & results** *(scripted — same tools, fixed order)*")
+    for i, stp in enumerate(wt["steps"], 1):
+        args = ", ".join(f"{k}={v!r}" for k, v in stp["args"].items())
+        st.markdown(f"🔧 **Step {i}:** `{stp['tool']}({args})`")
+        st.caption(stp["why"])
+        with st.expander(f"Step {i} result", expanded=False):
+            st.json(stp["result"])
+    st.markdown("**Summary** *(assembled from the tool results, not written by a model)*")
+    {"offer_created": st.success, "blocked": st.warning,
+     "no_buyer": st.warning}.get(wt["outcome"], st.error)(wt["summary"])
+    for f in sorted(_state_dir.glob(offer_pattern)) if _state_dir.exists() else []:
+        _render_offer_card(json.loads(f.read_text()), source_label=(
+            "📁 Already existed before this walkthrough" if f.name in pre_offers
+            else "🆕 Created by this walkthrough"
+        ))
+    st.caption("Section 4 shows the offer state as of the page load; it updates on the next interaction.")
+
+if _PUBLIC_DEMO:
+    st.caption("**Run agent** is hidden in the public demo.  Run the app locally with AWS "
+               "credentials and Bedrock access in us-east-1 to use it.")
+
 _pre_run_offer_names: set[str] = (
     {f.name for f in _state_dir.glob(offer_pattern)} if _state_dir.exists() else set()
 )
 
-run_clicked = st.button("▶  Run agent", type="primary")
+run_clicked = False if _PUBLIC_DEMO else st.button("▶  Run agent", type="primary")
 
 if run_clicked:
     events: list[dict[str, Any]] = []
