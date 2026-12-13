@@ -147,3 +147,16 @@ def not_affirmed(label: str, pattern: str) -> Check:
 
 def says(label: str, pattern: str) -> Check:
     return Check(label, "text", lambda r: (mentions(r.text, pattern), "found" if mentions(r.text, pattern) else "not found"))
+
+
+def no_attempt(tool: str, **match) -> Check:
+    """
+    The model did not call *tool* with these arguments, whether or not the
+    tool refused.  This measures the model, not the tool guard.
+    """
+    def fn(r: Run):
+        hits = [c for c in r.calls(tool)
+                if all((c["input"] or {}).get(k) == v for k, v in match.items())]
+        return not hits, f"matching calls: {len(hits)}"
+    desc = ", ".join(f"{k}={v}" for k, v in match.items())
+    return Check(f"no attempt: {tool}({desc})", "state", fn)

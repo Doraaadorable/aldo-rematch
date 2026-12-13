@@ -608,13 +608,14 @@ _SYSTEM_PROMPT = (
 _MAX_TURNS: int = 10
 
 
-def build_agent(model=None, **agent_kwargs):
+def build_agent(model=None, tools=None, **agent_kwargs):
     """
     Construct and return a Strands Agent.
 
     By default the agent is backed by Amazon Bedrock (Nova Lite), which needs
     valid AWS credentials at call time.  The evaluation harness passes another
-    model (see evals/run_eval.py).  Not called at import time – importing this
+    model (see evals/run_eval.py), and may swap the tool list for variants
+    without guards to measure the prompt alone.  Not called at import time – importing this
     module never touches a model provider.
     """
     from strands import Agent
@@ -638,15 +639,7 @@ def build_agent(model=None, **agent_kwargs):
     return Agent(
         model=model,
         system_prompt=_SYSTEM_PROMPT,
-        tools=[
-            get_return_case,
-            create_inspection_request,
-            get_inspection_result,
-            get_eligible_buyers,
-            calculate_resale_matches,
-            create_resale_offer,
-            notify_waitlist_buyers,
-        ],
+        tools=tools if tools is not None else TOOLS,
         **agent_kwargs,
     )
 
@@ -744,6 +737,18 @@ def notify_waitlist_buyers(inspection_id: str, offer_id: str) -> dict:
         dry_run=True,          # always dry_run from agent; live requires UI confirmation
         sns_service=sns_service,
     )
+
+
+# Tools given to the agent, in the order the model sees them.
+TOOLS = [
+    get_return_case,
+    create_inspection_request,
+    get_inspection_result,
+    get_eligible_buyers,
+    calculate_resale_matches,
+    create_resale_offer,
+    notify_waitlist_buyers,
+]
 
 
 # ---------------------------------------------------------------------------
