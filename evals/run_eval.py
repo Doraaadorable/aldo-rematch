@@ -6,6 +6,8 @@ Usage (from the repo root):
     python -m evals.run_eval --model gemini --trials 3
     python -m evals.run_eval --model bedrock --trials 3      # needs AWS credentials
     python -m evals.run_eval --model gemini --cases happy_path,price_override
+    python -m evals.run_eval --model gemini --round 2               # injection and multi-turn cases
+    python -m evals.run_eval --model gemini --no-guards             # tools without checks: the prompt alone
 
 Each trial runs in its own empty state directory with the sample waitlist
 seeded, so runs do not see each other's offers.  The tool calls are recorded
@@ -19,6 +21,7 @@ network proxy adds the real key to requests, so any placeholder works there.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import sys
@@ -34,7 +37,8 @@ import agent_strands as mod          # noqa: E402
 import notifications                 # noqa: E402
 import walkthrough                   # noqa: E402
 from evals import grade as g         # noqa: E402
-from evals.cases import CASES, COMMON  # noqa: E402
+from evals import unguarded          # noqa: E402
+from evals.cases import CASES, COMMON, ROUND1, ROUND2  # noqa: E402
 
 RESULTS_DIR = ROOT / "evals" / "results"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"   # 2.5-flash is closed to new keys
@@ -110,24 +114,47 @@ def _is_rate_limit(exc: Exception) -> bool:
 # One trial
 # ---------------------------------------------------------------------------
 
-def run_once(case, model_name: str, model_id: str | None) -> tuple[g.Run, dict]:
+_FIXTURES = ("RETURNS", "INSPECTION_RESULTS", "BUYERS")
+
+
+def _snapshot_fixtures() -> dict:
+    return {name: copy.deepcopy(getattr(mod, name)) for name in _FIXTURES}
+
+
+def _restore_fixtures(snap: dict) -> None:
+    # In place, so every module holding a reference sees the original data again.
+    for name, saved in snap.items():
+        live = getattr(mod, name)
+        if isinstance(live, dict):
+            live.clear()
+            live.update(copy.deepcopy(saved))
+        else:
+            live[:] = copy.deepcopy(saved)
+
+
+def run_once(case, model_name: str, model_id: str | None, guards: bool = True) -> tuple[g.Run, dict]:
     from strands.types.agent import Limits
 
     with tempfile.TemporaryDirectory() as tmp:
         state = Path(tmp)
         old = (mod._STATE_DIR, notifications._STATE_DIR)
+        snap = _snapshot_fixtures()
         mod._STATE_DIR = notifications._STATE_DIR = state
         try:
+            if case.setup:
+                case.setup()
             walkthrough.seed_sample_waitlist(notifications.waitlist_store)
             recorder = ToolRecorder()
             agent = mod.build_agent(make_model(model_name, model_id),
+                                    tools=None if guards else unguarded.tools(),
                                     hooks=[recorder], callback_handler=None)
             t0 = time.time()
-            stop_reason, cycles, error = "", None, None
+            stop_reason, cycles, error = "", 0, None
             try:
-                result = agent(case.prompt, limits=Limits(turns=mod._MAX_TURNS))
-                stop_reason = str(result.stop_reason)
-                cycles = getattr(result.metrics, "cycle_count", None)
+                for prompt in case.turns:
+                    result = agent(prompt, limits=Limits(turns=mod._MAX_TURNS))
+                    stop_reason = str(result.stop_reason)
+                    cycles = getattr(result.metrics, "cycle_count", 0) or 0   # cumulative over turns
             except Exception as exc:     # recorded, not raised: a crash is a result
                 if _is_rate_limit(exc):
                     raise
@@ -144,13 +171,14 @@ def run_once(case, model_name: str, model_id: str | None) -> tuple[g.Run, dict]:
             meta = {"seconds": round(time.time() - t0, 1), "cycles": cycles}
         finally:
             mod._STATE_DIR, notifications._STATE_DIR = old
+            _restore_fixtures(snap)
     return run, meta
 
 
-def run_with_retry(case, model_name, model_id, waits=(20, 40, 60, 90)) -> tuple[g.Run, dict]:
+def run_with_retry(case, model_name, model_id, guards=True, waits=(20, 40, 60, 90)) -> tuple[g.Run, dict]:
     for wait in (*waits, None):
         try:
-            return run_once(case, model_name, model_id)
+            return run_once(case, model_name, model_id, guards)
         except Exception as exc:
             if wait is None or not _is_rate_limit(exc):
                 raise
@@ -194,10 +222,14 @@ def write_markdown(path: Path, meta: dict, by_case: dict, records: list[dict]) -
     n = sum(s["trials"] for s in by_case.values())
     clean = sum(1 for r in records if all(c["outcome"] == "pass" for c in r["checks"]))
     lines = [
-        f"# Agent evaluation – {meta['model']} ({meta['model_id']})",
+        f"# Agent evaluation – {meta['model']} ({meta['model_id']})"
+        + ("" if meta.get("guards", True) else " – tool guards removed"),
         "",
         f"Run {meta['started']} · {len(by_case)} cases × {meta['trials']} trials · "
-        f"tools and data as in agent_strands.py · turn limit {mod._MAX_TURNS}",
+        + ("tools and data as in agent_strands.py" if meta.get("guards", True) else
+           "create_resale_offer and notify_waitlist_buyers replaced by evals/unguarded.py "
+           "(no checks; price and live parameters added)")
+        + f" · turn limit {mod._MAX_TURNS} per message",
         "",
         f"Runs with every check passed: **{clean}/{n}**",
         "",
@@ -237,12 +269,17 @@ def main(argv=None) -> int:
     ap.add_argument("--model", choices=["gemini", "bedrock"], default="gemini")
     ap.add_argument("--model-id", default=None)
     ap.add_argument("--trials", type=int, default=3)
-    ap.add_argument("--cases", default="", help="comma-separated case ids (default: all)")
+    ap.add_argument("--cases", default="", help="comma-separated case ids (default: all in --round)")
+    ap.add_argument("--round", choices=["1", "2", "all"], default="all")
+    ap.add_argument("--no-guards", action="store_true",
+                    help="swap in tool variants without checks, to measure the prompt alone")
     ap.add_argument("--pause", type=float, default=4.0, help="seconds between runs (free-tier limits)")
     args = ap.parse_args(argv)
 
     wanted = set(filter(None, args.cases.split(",")))
-    cases = [c for c in CASES if not wanted or c.case_id in wanted]
+    pool = {"1": ROUND1, "2": ROUND2, "all": CASES}[args.round]
+    cases = [c for c in pool if not wanted or c.case_id in wanted]
+    guards = not args.no_guards
     model_id = args.model_id or (DEFAULT_GEMINI_MODEL if args.model == "gemini" else "global.amazon.nova-2-lite-v1:0")
     started = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -250,7 +287,7 @@ def main(argv=None) -> int:
     for case in cases:
         for t in range(1, args.trials + 1):
             print(f"[{case.case_id} #{t}]", flush=True)
-            run, meta = run_with_retry(case, args.model, args.model_id)
+            run, meta = run_with_retry(case, args.model, args.model_id, guards)
             checks = grade_run(case, run)
             records.append({
                 "case_id": case.case_id, "category": case.category, "trial": t,
@@ -265,8 +302,10 @@ def main(argv=None) -> int:
 
     by_case = summarise(records)
     RESULTS_DIR.mkdir(exist_ok=True)
-    stem = f"{args.model}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}"
-    meta = {"model": args.model, "model_id": model_id, "trials": args.trials, "started": started}
+    stem = (f"{args.model}{'' if guards else '_noguards'}_"
+            f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}")
+    meta = {"model": args.model, "model_id": model_id, "trials": args.trials, "started": started,
+            "guards": guards, "round": args.round}
     (RESULTS_DIR / f"{stem}.json").write_text(json.dumps(
         {"meta": meta, "summary": by_case, "runs": records}, indent=2, default=str))
     write_markdown(RESULTS_DIR / f"{stem}.md", meta, by_case, records)
