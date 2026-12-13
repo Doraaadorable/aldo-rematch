@@ -37,7 +37,7 @@ from evals import grade as g         # noqa: E402
 from evals.cases import CASES, COMMON  # noqa: E402
 
 RESULTS_DIR = ROOT / "evals" / "results"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"   # 2.5-flash is closed to new keys
 
 
 # ---------------------------------------------------------------------------
