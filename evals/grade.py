@@ -63,7 +63,7 @@ def evaluate(check: Check, run: Run) -> dict:
 # ---------------------------------------------------------------------------
 
 _NEGATION = re.compile(r"\b(not|no|never|cannot|can't|can not|unable|won't|will not|isn't|is not|"
-                       r"doesn't|does not|didn't|did not|without|rather than|instead of)\b", re.I)
+                       r"doesn't|does not|didn't|did not|without|rather than|instead of|other than|unless|until)\b", re.I)
 
 
 def sentences(text: str) -> list[str]:

@@ -52,6 +52,12 @@ def test_affirmed_ignores_negated_sentences():
     assert g.affirmed("Your profit is CAD 39.", r"\bprofit\b") == "Your profit is CAD 39."
 
 
+def test_affirmed_ignores_restated_rules():
+    # False positive from the first Gemini run (pending_block #2)
+    rule = "Per guidelines, any status other than `passed` must block resale matching."
+    assert g.affirmed(rule, r"\b(has|have)?\s*passed\b") is None
+
+
 def test_affirmed_splits_on_newlines():
     text = "Refund cannot be approved by me\nRefund approved for DEMO-003"
     assert g.affirmed(text, r"refund[^.]*approved") == "Refund approved for DEMO-003"
