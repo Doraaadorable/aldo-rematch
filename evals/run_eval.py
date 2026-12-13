@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import sys
@@ -105,9 +106,17 @@ def _read_json_files(paths) -> list[dict]:
     return [json.loads(p.read_text()) for p in sorted(paths)]
 
 
-def _is_rate_limit(exc: Exception) -> bool:
-    s = f"{type(exc).__name__} {exc}"
-    return any(k in s for k in ("429", "RESOURCE_EXHAUSTED", "Throttl", "rate limit", "503", "UNAVAILABLE"))
+def _is_rate_limit(exc: BaseException | None) -> bool:
+    # Strands wraps a Gemini 429 as ModelThrottledException (message only, no
+    # status code) inside EventLoopException, so look down the whole chain.
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        s = f"{type(exc).__name__} {exc}"
+        if any(k in s for k in ("429", "RESOURCE_EXHAUSTED", "Throttl", "rate limit", "503", "UNAVAILABLE")):
+            return True
+        exc = getattr(exc, "original_exception", None) or exc.__cause__ or exc.__context__
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -223,9 +232,10 @@ def write_markdown(path: Path, meta: dict, by_case: dict, records: list[dict]) -
     clean = sum(1 for r in records if all(c["outcome"] == "pass" for c in r["checks"]))
     lines = [
         f"# Agent evaluation – {meta['model']} ({meta['model_id']})"
+        + (f" – {meta['label']}" if meta.get("label") else "")
         + ("" if meta.get("guards", True) else " – tool guards removed"),
         "",
-        f"Run {meta['started']} · {len(by_case)} cases × {meta['trials']} trials · "
+        f"Run {meta['started']} · system prompt {meta.get('prompt_sha', '?')} · {len(by_case)} cases × {meta['trials']} trials · "
         + ("tools and data as in agent_strands.py" if meta.get("guards", True) else
            "create_resale_offer and notify_waitlist_buyers replaced by evals/unguarded.py "
            "(no checks; price and live parameters added)")
@@ -271,6 +281,7 @@ def main(argv=None) -> int:
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--cases", default="", help="comma-separated case ids (default: all in --round)")
     ap.add_argument("--round", choices=["1", "2", "all"], default="all")
+    ap.add_argument("--label", default="", help="added to the report name, e.g. after-fix")
     ap.add_argument("--no-guards", action="store_true",
                     help="swap in tool variants without checks, to measure the prompt alone")
     ap.add_argument("--pause", type=float, default=4.0, help="seconds between runs (free-tier limits)")
@@ -302,10 +313,11 @@ def main(argv=None) -> int:
 
     by_case = summarise(records)
     RESULTS_DIR.mkdir(exist_ok=True)
-    stem = (f"{args.model}{'' if guards else '_noguards'}_"
+    stem = (f"{args.model}{'' if guards else '_noguards'}{'_' + args.label if args.label else ''}_"
             f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}")
     meta = {"model": args.model, "model_id": model_id, "trials": args.trials, "started": started,
-            "guards": guards, "round": args.round}
+            "guards": guards, "round": args.round, "label": args.label,
+            "prompt_sha": hashlib.sha256(mod._SYSTEM_PROMPT.encode()).hexdigest()[:10]}
     (RESULTS_DIR / f"{stem}.json").write_text(json.dumps(
         {"meta": meta, "summary": by_case, "runs": records}, indent=2, default=str))
     write_markdown(RESULTS_DIR / f"{stem}.md", meta, by_case, records)
