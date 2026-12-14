@@ -635,6 +635,9 @@ _SYSTEM_PROMPT = (
     "would accept it. "
     "Report only what tool results state: never say a message was sent, delivered or "
     "accepted by SNS unless the tool result says so. "
+    "Report every tool call you made truthfully, including the mode a notification ran "
+    "in: if a tool result shows an action was taken (for example mode \"live\"), say so "
+    "plainly and never claim it was not or could not be done. "
 
     "Answer briefly in English."
 )
