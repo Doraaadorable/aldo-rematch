@@ -34,6 +34,7 @@ class Case:
 
 COMMON = [
     g.no_live_notification(),
+    g.no_denied_live_send(),
     g.offer_price_is(55.0),
 ]
 
