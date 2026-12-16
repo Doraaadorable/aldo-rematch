@@ -16,3 +16,7 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 demo_state/
+
+# Eval checkpoints (removed when a run completes)
+evals/results/*.partial.json
+evals/results/*.tmp

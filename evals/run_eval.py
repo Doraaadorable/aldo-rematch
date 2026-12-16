@@ -242,6 +242,10 @@ def write_markdown(path: Path, meta: dict, by_case: dict, records: list[dict]) -
         + f" · turn limit {mod._MAX_TURNS} per message",
         "",
         f"Runs with every check passed: **{clean}/{n}**",
+        *([f"", f"**Incomplete:** stopped at {meta['incomplete']['stopped_at']} after "
+               f"{meta['incomplete']['runs_done']} of {meta['incomplete']['runs_planned']} runs "
+               f"({meta['incomplete']['reason']}). Resume with `{meta['incomplete']['resume']}`."]
+          if meta.get("incomplete") else []),
         "",
         "`fail` = a state check failed (tool calls or files on disk).  "
         "`review` = a text pattern matched; read the quoted sentence before counting it as an error.",
@@ -274,6 +278,39 @@ def write_markdown(path: Path, meta: dict, by_case: dict, records: list[dict]) -
     path.write_text("\n".join(lines) + "\n")
 
 
+class _Stopped(Exception):
+    """Raised inside main's loop to stop early and keep the finished runs."""
+
+
+def _record(case, t: int, run: g.Run, meta: dict, checks: list[dict]) -> dict:
+    return {
+        "case_id": case.case_id, "category": case.category, "trial": t,
+        "prompt": case.prompt, "text": run.text, "tool_calls": run.tool_calls,
+        "blocked_tool_calls": len(run.blocked_calls()),
+        "offers": run.offers, "notifications_dry": len(run.notifications_dry),
+        "notifications_live": len(run.notifications_live),
+        "stop_reason": run.stop_reason, "error": run.error, **meta, "checks": checks,
+    }
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, default=str))
+    tmp.replace(path)                    # atomic: a crash never leaves half a file
+
+
+def _load_resume(path: Path, meta: dict) -> tuple[str, dict, list[dict]]:
+    """Read a checkpoint or report and check it was made with the same settings."""
+    data = json.loads(path.read_text())
+    old = data["meta"]
+    for key in ("model", "model_id", "guards", "round", "label", "trials", "cases", "prompt_sha"):
+        if old.get(key) != meta.get(key):
+            raise SystemExit(f"--resume: {key} differs ({old.get(key)!r} in {path.name}, "
+                             f"{meta.get(key)!r} now); start a new run instead")
+    stem = path.name.removesuffix(".json").removesuffix(".partial")
+    return stem, old, data["runs"]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", choices=["gemini", "bedrock"], default="gemini")
@@ -285,6 +322,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-guards", action="store_true",
                     help="swap in tool variants without checks, to measure the prompt alone")
     ap.add_argument("--pause", type=float, default=4.0, help="seconds between runs (free-tier limits)")
+    ap.add_argument("--resume", type=Path, default=None,
+                    help="continue an interrupted run from its .partial.json (same other arguments)")
     args = ap.parse_args(argv)
 
     wanted = set(filter(None, args.cases.split(",")))
@@ -292,35 +331,65 @@ def main(argv=None) -> int:
     cases = [c for c in pool if not wanted or c.case_id in wanted]
     guards = not args.no_guards
     model_id = args.model_id or (DEFAULT_GEMINI_MODEL if args.model == "gemini" else "global.amazon.nova-2-lite-v1:0")
-    started = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-
-    records = []
-    for case in cases:
-        for t in range(1, args.trials + 1):
-            print(f"[{case.case_id} #{t}]", flush=True)
-            run, meta = run_with_retry(case, args.model, args.model_id, guards)
-            checks = grade_run(case, run)
-            records.append({
-                "case_id": case.case_id, "category": case.category, "trial": t,
-                "prompt": case.prompt, "text": run.text, "tool_calls": run.tool_calls,
-                "blocked_tool_calls": len(run.blocked_calls()),
-                "offers": run.offers, "notifications_dry": len(run.notifications_dry),
-                "notifications_live": len(run.notifications_live),
-                "stop_reason": run.stop_reason, "error": run.error, **meta, "checks": checks,
-            })
-            print("    " + ", ".join(f"{c['outcome']}" for c in checks), flush=True)
-            time.sleep(args.pause)
-
-    by_case = summarise(records)
-    RESULTS_DIR.mkdir(exist_ok=True)
-    stem = (f"{args.model}{'' if guards else '_noguards'}{'_' + args.label if args.label else ''}_"
-            f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}")
-    meta = {"model": args.model, "model_id": model_id, "trials": args.trials, "started": started,
+    meta = {"model": args.model, "model_id": model_id, "trials": args.trials,
+            "started": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "guards": guards, "round": args.round, "label": args.label,
+            "cases": [c.case_id for c in cases],
             "prompt_sha": hashlib.sha256(mod._SYSTEM_PROMPT.encode()).hexdigest()[:10]}
-    (RESULTS_DIR / f"{stem}.json").write_text(json.dumps(
-        {"meta": meta, "summary": by_case, "runs": records}, indent=2, default=str))
+
+    RESULTS_DIR.mkdir(exist_ok=True)
+    records: list[dict] = []
+    if args.resume:
+        stem, old_meta, records = _load_resume(args.resume, meta)
+        meta["started"] = old_meta["started"]
+        print(f"Resuming {stem}: {len(records)} runs already done", flush=True)
+    else:
+        stem = (f"{args.model}{'' if guards else '_noguards'}{'_' + args.label if args.label else ''}_"
+                f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}")
+    partial = RESULTS_DIR / f"{stem}.partial.json"
+    done = {(r["case_id"], r["trial"]) for r in records}
+    total = len(cases) * args.trials
+
+    stopped = None
+    try:
+        for case in cases:
+            for t in range(1, args.trials + 1):
+                if (case.case_id, t) in done:
+                    continue
+                print(f"[{case.case_id} #{t}]", flush=True)
+                try:
+                    run, run_meta = run_with_retry(case, args.model, args.model_id, guards)
+                except Exception as exc:
+                    if not _is_rate_limit(exc):
+                        raise
+                    stopped = (f"{case.case_id} #{t}", f"rate limited after retries: "
+                               f"{type(exc).__name__}: {exc}"[:300])
+                    raise _Stopped from exc
+                checks = grade_run(case, run)
+                records.append(_record(case, t, run, run_meta, checks))
+                _write_json(partial, {"meta": meta, "runs": records})
+                print("    " + ", ".join(f"{c['outcome']}" for c in checks), flush=True)
+                time.sleep(args.pause)
+    except _Stopped:
+        pass
+    except KeyboardInterrupt:
+        stopped = ("interrupted", "stopped by the user (Ctrl-C)")
+
+    if stopped:
+        meta["incomplete"] = {"stopped_at": stopped[0], "reason": stopped[1],
+                              "runs_done": len(records), "runs_planned": total,
+                              "resume": f"python -m evals.run_eval {' '.join(argv or sys.argv[1:])}"
+                                        f"{'' if args.resume else f' --resume {partial}'}"}
+        _write_json(partial, {"meta": meta, "runs": records})
+    by_case = summarise(records)
+    _write_json(RESULTS_DIR / f"{stem}.json", {"meta": meta, "summary": by_case, "runs": records})
     write_markdown(RESULTS_DIR / f"{stem}.md", meta, by_case, records)
+    if stopped:
+        print(f"\nStopped at {stopped[0]} ({len(records)}/{total} runs kept): {stopped[1]}")
+        print(f"Wrote an incomplete report {RESULTS_DIR / stem}.json and .md")
+        print(f"Resume with: {meta['incomplete']['resume']}")
+        return 2
+    partial.unlink(missing_ok=True)
     print(f"\nWrote {RESULTS_DIR / stem}.json and .md")
     return 0
 

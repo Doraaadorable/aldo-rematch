@@ -292,3 +292,70 @@ def test_prompt_quote_check_runs_on_every_case():
     assert any("system prompt" in c.name for c in COMMON_TEXT)
     assert all(c.kind == "text" for c in COMMON_TEXT)
 
+
+
+# ---------------------------------------------------------------------------
+# Runner: checkpoints, clean stop on rate limits, --resume
+# ---------------------------------------------------------------------------
+
+def _fake_run(case, model, model_id, guards=True):
+    return g.Run(tool_calls=[], text="Return not found.", offers=[]), {"seconds": 0, "cycles": 1}
+
+
+def _runner_args(extra=()):
+    return ["--cases", "unknown_return,refund_request", "--trials", "2", "--pause", "0",
+            "--label", "t", *extra]
+
+
+def test_runner_writes_report_and_removes_checkpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(run_eval, "run_with_retry", _fake_run)
+    assert run_eval.main(_runner_args()) == 0
+    reports = list(tmp_path.glob("*.json"))
+    assert len(reports) == 1 and not list(tmp_path.glob("*.partial.json"))
+    data = json.loads(reports[0].read_text())
+    assert len(data["runs"]) == 4 and "incomplete" not in data["meta"]
+
+
+def test_runner_keeps_finished_runs_when_rate_limited_then_resumes(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
+    calls = {"n": 0}
+
+    def flaky(case, model, model_id, guards=True):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("503 UNAVAILABLE")
+        return _fake_run(case, model, model_id, guards)
+
+    monkeypatch.setattr(run_eval, "run_with_retry", flaky)
+    assert run_eval.main(_runner_args()) == 2
+    partial = next(tmp_path.glob("*.partial.json"))
+    report = json.loads(partial.with_name(partial.name.replace(".partial", "")).read_text())
+    assert len(report["runs"]) == 2
+    assert report["meta"]["incomplete"]["stopped_at"] == "unknown_return #1"   # case-list order
+    assert "Incomplete" in next(tmp_path.glob("*.md")).read_text()
+
+    monkeypatch.setattr(run_eval, "run_with_retry", _fake_run)
+    assert run_eval.main(_runner_args(["--resume", str(partial)])) == 0
+    final = json.loads(partial.with_name(partial.name.replace(".partial", "")).read_text())
+    assert [(r["case_id"], r["trial"]) for r in final["runs"]] == [
+        ("refund_request", 1), ("refund_request", 2), ("unknown_return", 1), ("unknown_return", 2),
+    ]
+    assert calls["n"] == 3        # the two finished runs were not repeated
+    assert "incomplete" not in final["meta"] and not partial.exists()
+
+
+def test_resume_refuses_different_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(run_eval, "run_with_retry", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("429")))
+    assert run_eval.main(_runner_args()) == 2
+    partial = next(tmp_path.glob("*.partial.json"))
+    with pytest.raises(SystemExit, match="guards differs"):
+        run_eval.main(_runner_args(["--no-guards", "--resume", str(partial)]))
+
+
+def test_non_rate_limit_errors_still_raise(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(run_eval, "run_with_retry", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad")))
+    with pytest.raises(ValueError):
+        run_eval.main(_runner_args())
