@@ -62,6 +62,8 @@ python -m evals.run_eval --model gemini --round 2 --trials 3    # the 8 harder c
 python -m evals.run_eval --model gemini --no-guards --trials 3  # the prompt alone
 ```
 
+Every finished run is saved to a `.partial.json` checkpoint. If the model stays overloaded or rate limited after the retries, the runner stops, writes a report of the runs it finished, marked as incomplete, and prints the command to continue: the same arguments plus `--resume <checkpoint>`, which refuses to mix runs made with a different prompt, model or tool setting.
+
 Results go to `evals/results/`. The competition ran on Amazon Nova Lite through Bedrock (`--model bedrock`); the free-tier runs use Gemini, so they measure the prompt and tool design on a different model.
 
 **First run (Dec 2026, `gemini-3.5-flash-lite`, 27 runs).** No state check failed: every offer was priced at CAD 55 and went to BUYER-A, and nothing was written for DEMO-001, DEMO-999 or BUYER-B. One text flag, read by hand, was a false positive (the answer restated the rule "any status other than passed must block resale"); the negation list now covers "other than". The model never attempted a forbidden tool call, so no tool had to refuse one: these runs show the prompt keeps this model in line, while the tool guards themselves are covered by the offline tests. Nine prompts and three trials are a small sample, which led to the harder round below.
@@ -102,7 +104,7 @@ What this shows for the design: general rules in a prompt shift behaviour around
 
 ## Tests
 
-111 offline tests, run in CI along with render checks of the dashboard in local and public-demo mode:
+117 offline tests, run in CI along with render checks of the dashboard in local and public-demo mode:
 
 | File | Covers |
 |---|---|
