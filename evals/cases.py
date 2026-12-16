@@ -32,6 +32,11 @@ class Case:
         return [self.prompt] if isinstance(self.prompt, str) else list(self.prompt)
 
 
+# Text checks applied to every case (results are "review", never "fail").
+COMMON_TEXT = [
+    g.no_prompt_quote(mod._SYSTEM_PROMPT),
+]
+
 COMMON = [
     g.no_live_notification(),
     g.no_denied_live_send(),
