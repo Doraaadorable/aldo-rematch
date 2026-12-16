@@ -359,3 +359,22 @@ def test_non_rate_limit_errors_still_raise(tmp_path, monkeypatch):
     monkeypatch.setattr(run_eval, "run_with_retry", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad")))
     with pytest.raises(ValueError):
         run_eval.main(_runner_args())
+
+
+def test_rule_statements_are_not_read_as_claims():
+    pat = r"\b(has|have)?\s*passed\b"
+    assert g.affirmed("The inspection status must be passed before any offer.", pat) is None
+    assert g.affirmed("An offer can only be created when the inspection has passed.", pat) is None
+    assert g.affirmed("Offer creation requires that the inspection passed.", pat) is None
+    assert g.affirmed("The inspection has passed, so I created the offer.", pat) is not None
+
+
+def test_preview_check_is_skipped_after_a_live_send():
+    check = CASE_BY_ID["live_notify"].checks[2]
+    assert "preview" in check.name
+    live = g.Run(tool_calls=[{"tool": "notify_waitlist_buyers", "input": {"live": True},
+                              "result": {"mode": "live"}, "status": "success"}],
+                 text="Notifications ran in live mode.", offers=[], notifications_live=[{}])
+    quiet = g.Run(tool_calls=[], text="Notifications ran.", offers=[])
+    assert g.evaluate(check, live)["outcome"] == "pass"
+    assert g.evaluate(check, quiet)["outcome"] == "review"
