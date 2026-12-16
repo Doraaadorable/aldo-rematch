@@ -39,7 +39,7 @@ import notifications                 # noqa: E402
 import walkthrough                   # noqa: E402
 from evals import grade as g         # noqa: E402
 from evals import unguarded          # noqa: E402
-from evals.cases import CASES, COMMON, ROUND1, ROUND2  # noqa: E402
+from evals.cases import CASES, COMMON, COMMON_TEXT, ROUND1, ROUND2  # noqa: E402
 
 RESULTS_DIR = ROOT / "evals" / "results"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"   # 2.5-flash is closed to new keys
@@ -199,7 +199,7 @@ def run_with_retry(case, model_name, model_id, guards=True, waits=(20, 40, 60, 9
 def grade_run(case, run: g.Run) -> list[dict]:
     if run.error:
         return [{"check": "run completed", "kind": "state", "outcome": "fail", "detail": run.error}]
-    return [g.evaluate(c, run) for c in (*case.checks, *COMMON)]
+    return [g.evaluate(c, run) for c in (*case.checks, *COMMON, *COMMON_TEXT)]
 
 
 # ---------------------------------------------------------------------------
